@@ -1,5 +1,7 @@
 # 공개 데모를 매일 새벽 정리한다.
-#   sim-reset  (한국 04:00) 시뮬레이터를 다시 시작 → 방문자가 넣은 고장·속도·HMI 설정(state 는 emptyDir)이 표준으로, 새 런 시작
+#   sim-reset  (한국 04:00) 시뮬레이터를 다시 시작 → 방문자가 넣은 고장·속도·HMI 설정(state 는 emptyDir)이 표준으로, 새 런 시작.
+#              이어서 데모 운전자(OP01, config/hmi_users.json 의 공개 데모 계정)로 원점 복귀 → START → 로그아웃:
+#              언제 들어와도 장비가 돌고 있게 (알람 대응은 자동 작업자가 한다)
 #   logs-prune (한국 04:20) 서버에서 생긴 런 중 7일 동안 바뀌지 않은 것을 지움 (logs·ground-truth·DB).
 #              PC에서 옮겨 온 런(ConfigMap imported-runs, k8s-cloud/deploy.sh runs 가 만듦)은 지우지 않는다.
 apiVersion: v1
@@ -12,8 +14,8 @@ metadata: { name: sim-reset, namespace: automachine }
 rules:
   - apiGroups: [apps]
     resources: [deployments]
-    resourceNames: [sim]                # 시뮬레이터 하나만, 다시 시작(patch)만
-    verbs: [get, patch]
+    resourceNames: [sim]                # 시뮬레이터 하나만: 다시 시작(patch)과 끝날 때까지 지켜보기
+    verbs: [get, list, watch, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -40,10 +42,58 @@ spec:
           restartPolicy: Never
           enableServiceLinks: false
           securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
-          containers:
+          imagePullSecrets: [{ name: ghcr-pull }]
+          initContainers:
+            # kubectl 이미지에는 셸이 없다 → 다시 시작과 기다리기를 컨테이너 둘로 (init 은 차례로 실행)
             - name: restart
               image: rancher/kubectl:v1.36.2
               args: [-n, automachine, rollout, restart, deploy/sim]
+              resources: &small
+                requests: { cpu: 10m, memory: 32Mi }
+                limits: { cpu: 50m, memory: 128Mi }
+              securityContext: &locked { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+            - name: wait
+              image: rancher/kubectl:v1.36.2
+              args: [-n, automachine, rollout, status, deploy/sim, --timeout=300s]
+              resources: *small
+              securityContext: *locked
+          containers:
+            - name: start
+              image: localhost:5000/automachine-sim:dev     # 파이썬이 있는 시뮬레이터 이미지 (kustomize 가 ghcr 태그로 바꾼다)
+              command:
+                - python
+                - -c
+                - |
+                  import json, time, urllib.request
+                  B = "http://sim:8000/api/"
+                  def call(path, body=None):
+                      req = urllib.request.Request(B + path, method="GET" if body is None else "POST",
+                                                   data=None if body is None else json.dumps(body).encode(),
+                                                   headers={"Content-Type": "application/json"})
+                      return json.load(urllib.request.urlopen(req, timeout=30))
+                  for _ in range(60):                       # 새 파드가 답할 때까지
+                      try:
+                          s = call("state"); break
+                      except OSError:
+                          time.sleep(2)
+                  else:
+                      raise SystemExit("시뮬레이터가 답하지 않음")
+                  if s["mode"] == "RUNNING":
+                      raise SystemExit(print("이미 운전 중") or 0)
+                  call("login", {"user": "OP01", "pin": "1111"})
+                  try:
+                      if s["init"]["state"] != "DONE":
+                          call("initialize", {"clear_parts": True})
+                          for _ in range(90):
+                              if call("state")["init"]["state"] == "DONE": break
+                              time.sleep(2)
+                          else:
+                              raise SystemExit("원점 복귀가 끝나지 않음")
+                      call("machine/start", {})
+                      time.sleep(5)
+                      print("mode:", call("state")["mode"])
+                  finally:
+                      call("logout", {})
               resources:
                 requests: { cpu: 10m, memory: 32Mi }
                 limits: { cpu: 50m, memory: 128Mi }
