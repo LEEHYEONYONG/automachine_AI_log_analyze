@@ -72,6 +72,14 @@ $SSH "kubectl -n $NS exec -i db-0 -- sh -c 'psql -q -v ON_ERROR_STOP=1 -U \"\$PO
 SELECT 'CREATE ROLE ops_reader LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ops_reader') \gexec
 ALTER ROLE ops_reader PASSWORD '$OPS_DB_PASS';
 SQL
+# 관리 주소: Cloudflare Access 가 로그인 화면으로 돌려보낼 때만 연결 (Access 는 Cloudflare 쪽이라 연결 전에도 확인된다)
+ADMIN=https://automachine-admin.hyeonyong.com/
+if curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "$ADMIN" | grep -qE '^302 https://[a-z0-9-]+\.cloudflareaccess\.com/'; then
+  $SSH "kubectl apply -f -" < k8s-cloud/ingress-admin.yaml
+else
+  $SSH "kubectl -n $NS delete ingress automachine-admin --ignore-not-found"
+  echo "WARNING: $ADMIN 에 Cloudflare Access 가 없어 관리 주소(운영 탭)를 연결하지 않음. Access 앱을 만든 뒤 다시 배포"
+fi
 # 4) 매뉴얼 임베딩 (Bedrock Titan). 키가 아직 없으면 나중에: kubectl -n automachine exec deploy/analysis -- python -m app.manual
 $SSH "kubectl -n $NS exec deploy/analysis -- python -m app.manual" \
   || echo "매뉴얼을 못 넣음 (Secret bedrock 확인). 나중에: kubectl -n $NS exec deploy/analysis -- python -m app.manual"
