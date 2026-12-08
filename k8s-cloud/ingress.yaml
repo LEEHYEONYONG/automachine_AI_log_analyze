@@ -1,0 +1,57 @@
+# 공개 주소 automachine.hyeonyong.com: 누구나 (HMI·3D·AI 분석). 운영 API(/api/ops)는 여기 없다 → 시뮬레이터의 404.
+# 관리 주소 automachine-admin.hyeonyong.com: Cloudflare Access(only-me) 뒤. 운영 탭은 여기서만.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: automachine-public, namespace: automachine }
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: automachine.hyeonyong.com
+      http:
+        paths:
+          - { path: /api/analysis/watch, pathType: Prefix, backend: { service: { name: watch,    port: { number: 8000 } } } }
+          - { path: /api/analysis,       pathType: Prefix, backend: { service: { name: analysis, port: { number: 8000 } } } }
+          - { path: /api,                pathType: Prefix, backend: { service: { name: sim,      port: { number: 8000 } } } }
+          - { path: /ws,                 pathType: Prefix, backend: { service: { name: sim,      port: { number: 8000 } } } }
+          - { path: /,                   pathType: Prefix, backend: { service: { name: web,      port: { number: 8080 } } } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: automachine-admin, namespace: automachine }
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: automachine-admin.hyeonyong.com
+      http:
+        paths:
+          - { path: /api/analysis/watch, pathType: Prefix, backend: { service: { name: watch,    port: { number: 8000 } } } }
+          - { path: /api/analysis,       pathType: Prefix, backend: { service: { name: analysis, port: { number: 8000 } } } }
+          - { path: /api/ops,            pathType: Prefix, backend: { service: { name: ops,      port: { number: 8000 } } } }
+          - { path: /api,                pathType: Prefix, backend: { service: { name: sim,      port: { number: 8000 } } } }
+          - { path: /ws,                 pathType: Prefix, backend: { service: { name: sim,      port: { number: 8000 } } } }
+          - { path: /,                   pathType: Prefix, backend: { service: { name: web,      port: { number: 8080 } } } }
+---
+# 공개 데모의 안전장치 ③: 공개 주소에서 분석 API의 POST(적재·분석·AI 설명·교대 요약)는 방문자 IP마다 분당 6번.
+# 터널 뒤라 Traefik이 보는 주소는 cloudflared 파드 → Cloudflare가 붙이는 Cf-Connecting-Ip(방문자 IP)로 센다.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: analysis-post-limit, namespace: automachine }
+spec:
+  rateLimit:
+    average: 6
+    period: 1m
+    burst: 6
+    sourceCriterion:
+      requestHeaderName: Cf-Connecting-Ip
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata: { name: analysis-post-limit, namespace: automachine }
+spec:
+  entryPoints: [web, websecure]
+  routes:
+    - match: Host(`automachine.hyeonyong.com`) && Method(`POST`) && PathPrefix(`/api/analysis/runs/`)
+      kind: Rule
+      priority: 1000
+      middlewares: [{ name: analysis-post-limit }]
+      services: [{ name: analysis, port: 8000 }]

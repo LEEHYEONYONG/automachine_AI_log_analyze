@@ -233,6 +233,8 @@ def gpu():
 
 
 def ollama():
+    if os.environ.get("LLM_PROVIDER") == "bedrock":     # 서버 배포: Ollama 없이 Amazon Bedrock을 쓴다
+        return {"available": False, "error": "이 서버는 Ollama 대신 Amazon Bedrock을 씁니다", "models": []}
     try:
         version = httpx.get(f"{OLLAMA_URL}/api/version", timeout=3).json().get("version")
         running = httpx.get(f"{OLLAMA_URL}/api/ps", timeout=3).json().get("models", [])

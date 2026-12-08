@@ -1,0 +1,114 @@
+# 공개 데모를 매일 새벽 정리한다.
+#   sim-reset  (한국 04:00) 시뮬레이터를 다시 시작 → 방문자가 넣은 고장·속도·HMI 설정(state 는 emptyDir)이 표준으로, 새 런 시작
+#   logs-prune (한국 04:20) 서버에서 생긴 런 중 7일 동안 바뀌지 않은 것을 지움 (logs·ground-truth·DB).
+#              PC에서 옮겨 온 런(ConfigMap imported-runs, k8s-cloud/deploy.sh runs 가 만듦)은 지우지 않는다.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: sim-reset, namespace: automachine }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: sim-reset, namespace: automachine }
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [sim]                # 시뮬레이터 하나만, 다시 시작(patch)만
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: sim-reset, namespace: automachine }
+subjects: [{ kind: ServiceAccount, name: sim-reset, namespace: automachine }]
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: sim-reset }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: sim-reset, namespace: automachine }
+spec:
+  schedule: "0 19 * * *"                # UTC 19:00 = 한국 04:00
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          serviceAccountName: sim-reset
+          restartPolicy: Never
+          enableServiceLinks: false
+          securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+          containers:
+            - name: restart
+              image: rancher/kubectl:v1.36.2
+              args: [-n, automachine, rollout, restart, deploy/sim]
+              resources:
+                requests: { cpu: 10m, memory: 32Mi }
+                limits: { cpu: 50m, memory: 128Mi }
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: logs-prune, namespace: automachine }
+spec:
+  schedule: "20 19 * * *"               # UTC 19:20 = 한국 04:20
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+          containers:
+            - name: prune
+              image: pgvector/pgvector:pg17     # psql 이 있는 이미지 (DB 와 같은 것)
+              env:
+                - { name: PGHOST, value: db }
+                - { name: KEEP_DAYS, value: "7" }
+                - name: PGUSER
+                  valueFrom: { secretKeyRef: { name: db-credentials, key: DB_USER } }
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: db-credentials, key: DB_PASS } }
+                - name: PGDATABASE
+                  valueFrom: { secretKeyRef: { name: db-credentials, key: DB_NAME } }
+              command:
+                - bash
+                - -c
+                - |
+                  set -euo pipefail
+                  cd /logs
+                  for r in *; do
+                    [ -d "$r" ] || continue
+                    [[ "$r" =~ ^[0-9]{8}_[0-9]{4}_[0-9a-f]{6}$ ]] || { echo "건너뜀(이름이 런 형식 아님): $r"; continue; }
+                    grep -qxF "$r" /keep/runs && continue
+                    # 최근 KEEP_DAYS 일 안에 바뀐 파일이 하나라도 있으면 둔다 (지금 쓰는 런 포함)
+                    [ -n "$(find "$r" -mmin -$((KEEP_DAYS * 1440)) -print -quit)" ] && continue
+                    psql -q -v ON_ERROR_STOP=1 -c "DELETE FROM runs WHERE run_id = '$r'"   # 이름 형식을 위에서 검사함
+                    rm -rf -- "/logs/$r" "/ground-truth/$r"
+                    echo "지움: $r"
+                  done
+                  df -h /logs | tail -1
+              volumeMounts:
+                - { name: logs, mountPath: /logs }
+                - { name: ground-truth, mountPath: /ground-truth }
+                - { name: keep, mountPath: /keep, readOnly: true }
+              resources:
+                requests: { cpu: 10m, memory: 32Mi }
+                limits: { cpu: 50m, memory: 128Mi }
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+          volumes:
+            - name: logs
+              persistentVolumeClaim: { claimName: logs }
+            - name: ground-truth
+              persistentVolumeClaim: { claimName: ground-truth }
+            - name: keep
+              configMap: { name: imported-runs }

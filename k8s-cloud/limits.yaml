@@ -1,0 +1,31 @@
+# 공개 데모의 안전장치 ①: automachine 전체가 CPU 1개를 넘지 못한다 (서버는 2개 → 나머지 앱은 항상 1개 이상).
+# 컨테이너 CPU 한도의 합이 1000m 안이어야 파드가 만들어진다. 한도를 안 적은 컨테이너(wait-for-db 등)는 LimitRange 기본값.
+#   상시: sim 300 + analysis 300 + watch 100 + db 150 + ops 50 + web 50 = 950m
+#   남는 50m: 매일 도는 작업(백업·정리·재시작, 서로 다른 시각) 하나씩
+# 메모리는 컨테이너마다 한도를 두어, 넘치면 그 컨테이너만 다시 시작된다 (다른 앱은 영향 없음).
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: automachine-cpu, namespace: automachine }
+spec:
+  hard:
+    limits.cpu: "1"
+---
+apiVersion: v1
+kind: LimitRange
+metadata: { name: defaults, namespace: automachine }
+spec:
+  limits:
+    - type: Container
+      default: { cpu: 50m, memory: 128Mi }
+      defaultRequest: { cpu: 10m, memory: 32Mi }
+---
+# DB에는 이 namespace의 파드만 (같은 서버의 다른 앱 차단)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: db-same-namespace-only, namespace: automachine }
+spec:
+  podSelector: { matchLabels: { app: db } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: {} }]
+      ports: [{ port: 5432 }]

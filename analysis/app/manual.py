@@ -4,10 +4,9 @@
 """
 from pathlib import Path
 
-import httpx
 from sqlalchemy import text
 
-from .config import EMBED_MODEL, OLLAMA_URL
+from . import llm
 from .database import SessionLocal
 
 MANUAL_DIR = Path(__file__).parent.parent / "manual"
@@ -34,9 +33,8 @@ def actions_from_file(cause):
 
 
 def embed(texts):
-    res = httpx.post(f"{OLLAMA_URL}/api/embed", json={"model": EMBED_MODEL, "input": texts}, timeout=120)
-    res.raise_for_status()
-    return res.json()["embeddings"]
+    """Ollama bge-m3 또는 Bedrock Titan v2 (app/llm.py). 둘 다 1024차원"""
+    return llm.embed(texts)
 
 
 def _vector(values):

@@ -4,6 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..config import OLLAMA_URL
+from .. import llm
 
 # /api/analysis so the web proxy can tell it apart from the simulator's /api
 router = APIRouter(
@@ -28,7 +29,11 @@ def health(db: Session = Depends(get_db)):
     except Exception as e:
         result["db"] = f"실패: {e}"
 
-    # Ollama: 설치된 모델 목록을 받아 본다
+    # LLM: Bedrock이면 짧게 불러 보고, Ollama면 설치된 모델 목록을 받아 본다
+    bedrock = llm.health()
+    if bedrock is not None:
+        result["ollama"] = bedrock
+        return result
     try:
         res = httpx.get(f"{OLLAMA_URL}/api/tags", timeout=5)
         models = [m["name"] for m in res.json()["models"]]

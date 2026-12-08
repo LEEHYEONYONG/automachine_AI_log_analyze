@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 import time
 from datetime import datetime
 from pathlib import Path
@@ -13,7 +14,8 @@ from simulator.simulation import Simulation
 
 FRAME_S = 0.1          # how often state is pushed to the browser
 FLUSH_S = 1.0          # how often log files are flushed to disk
-MAX_SPEED = 1000.0
+# Public servers lower this (SIM_MAX_SPEED) so a visitor cannot run the machine fast enough to load the whole host.
+MAX_SPEED = float(os.environ.get("SIM_MAX_SPEED", "1000"))
 STALL_S = 30.0         # no frame for this long means the machine has stopped moving
 
 
@@ -108,6 +110,7 @@ class SimRunner:
                 "run_id": sim.run_id,
                 "scenario": self.scenario_name,
                 "speed": self.speed,
+                "max_speed": MAX_SPEED,
                 "paused": self.paused,
                 "auto_operator": sim.operator.enabled,
             },

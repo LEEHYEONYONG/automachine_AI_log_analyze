@@ -1,0 +1,109 @@
+# 서버(hyeonyong-k3s, Lightsail) 배포: 팀 공용 설정 k8s/app 을 그대로 쓰고 서버에 필요한 차이만 여기 둔다.
+#   bash k8s-cloud/deploy.sh          이미지 → ghcr.io, 비밀값, 적용
+#   bash k8s-cloud/deploy.sh runs ... PC의 런을 서버로 올리고 DB에 적재
+# PC 개발(k8s/overlays/dev, Docker Compose)은 바뀌지 않는다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../k8s/app
+  - storage.yaml
+  - limits.yaml
+  - ingress.yaml
+  - maintenance.yaml
+  - backup-r2.yaml
+labels:
+  - pairs:
+      automachine/env: cloud
+images:
+  - { name: localhost:5000/automachine-sim,      newName: ghcr.io/leehyeonyong/automachine-sim,      newTag: "2026-12-08.2" }
+  - { name: localhost:5000/automachine-analysis, newName: ghcr.io/leehyeonyong/automachine-analysis, newTag: "2026-12-08.2" }
+  - { name: localhost:5000/automachine-web,      newName: ghcr.io/leehyeonyong/automachine-web,      newTag: "2026-12-08.2" }
+  - { name: localhost:5000/automachine-ops,      newName: ghcr.io/leehyeonyong/automachine-ops,      newTag: "2026-12-08.2" }
+patches:
+  # ---------- 서버에 없는 것 ----------
+  # Ollama(PC) → Bedrock, GPU 없음, 주소 없는 Ingress → ingress.yaml 의 호스트별 Ingress, PC 폴더 백업 → backup-r2.yaml
+  # HPA 없음: CPU 쿼터(limits.yaml) 안에서 analysis 는 한 개
+  - { target: { kind: Service, name: ollama },                 patch: "$patch: delete\napiVersion: v1\nkind: Service\nmetadata: { name: ollama }" }
+  - { target: { kind: EndpointSlice, name: ollama },           patch: "$patch: delete\napiVersion: discovery.k8s.io/v1\nkind: EndpointSlice\nmetadata: { name: ollama }" }
+  - { target: { kind: Deployment, name: gpu-metrics },         patch: "$patch: delete\napiVersion: apps/v1\nkind: Deployment\nmetadata: { name: gpu-metrics }" }
+  - { target: { kind: Service, name: gpu-metrics },            patch: "$patch: delete\napiVersion: v1\nkind: Service\nmetadata: { name: gpu-metrics }" }
+  - { target: { kind: Ingress, name: automachine },            patch: "$patch: delete\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: { name: automachine }" }
+  - { target: { kind: Ingress, name: watch },                  patch: "$patch: delete\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: { name: watch }" }
+  - { target: { kind: Ingress, name: ops },                    patch: "$patch: delete\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: { name: ops }" }
+  - { target: { kind: Middleware, name: ops-local },           patch: "$patch: delete\napiVersion: traefik.io/v1alpha1\nkind: Middleware\nmetadata: { name: ops-local }" }
+  - { target: { kind: CronJob, name: db-backup },               patch: "$patch: delete\napiVersion: batch/v1\nkind: CronJob\nmetadata: { name: db-backup }" }
+  - { target: { kind: HorizontalPodAutoscaler, name: analysis }, patch: "$patch: delete\napiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: { name: analysis }" }
+
+  # ---------- 설정 ----------
+  - target: { kind: ConfigMap, name: analysis-config }
+    patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: analysis-config }
+      data:
+        OLLAMA_URL: null
+        LLM_PROVIDER: bedrock
+        BEDROCK_MODEL: qwen.qwen3-vl-235b-a22b
+        BEDROCK_EMBED_MODEL: amazon.titan-embed-text-v2:0
+        AWS_REGION: ap-southeast-2
+
+  # ---------- 모든 Deployment: 비공개 이미지 받기, 옛 파드를 먼저 내리고 새로 (CPU 쿼터 안에서 배포가 멈추지 않게) ----------
+  - target: { kind: Deployment }
+    patch: |-
+      - { op: add, path: /spec/template/spec/imagePullSecrets, value: [{ name: ghcr-pull }] }
+      - { op: replace, path: /spec/strategy, value: { type: Recreate } }
+  - target: { kind: CronJob, name: auto-eval }
+    patch: |-
+      - { op: add, path: /spec/jobTemplate/spec/template/spec/imagePullSecrets, value: [{ name: ghcr-pull }] }
+      - { op: add, path: /spec/suspend, value: true }
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/volumes
+        value:
+          - { name: work, emptyDir: {} }
+          - { name: logs, persistentVolumeClaim: { claimName: logs } }
+          - { name: ground-truth, persistentVolumeClaim: { claimName: ground-truth } }
+          - { name: scores, persistentVolumeClaim: { claimName: scores } }
+
+  # ---------- 시뮬레이터: 속도 상한 ×60 (안전장치 ②), CPU 0.3개 ----------
+  - target: { kind: Deployment, name: sim }
+    patch: |-
+      - { op: add, path: /spec/template/spec/containers/0/env, value: [{ name: SIM_MAX_SPEED, value: "60" }] }
+      - { op: replace, path: /spec/template/spec/containers/0/resources, value: { requests: { cpu: 50m, memory: 96Mi }, limits: { cpu: 300m, memory: 384Mi } } }
+      - op: replace
+        path: /spec/template/spec/volumes
+        value:
+          - { name: logs, persistentVolumeClaim: { claimName: logs } }
+          - { name: ground-truth, persistentVolumeClaim: { claimName: ground-truth } }
+          - { name: state, emptyDir: {} }
+
+  # ---------- 분석: Bedrock 키, CPU 0.3개 (적재도 이 파드에서 하므로 메모리는 넉넉히) ----------
+  - target: { kind: Deployment, name: analysis }
+    patch: |-
+      - { op: add, path: /spec/replicas, value: 1 }
+      - { op: add, path: /spec/template/spec/containers/0/envFrom/-, value: { secretRef: { name: bedrock, optional: true } } }
+      - { op: replace, path: /spec/template/spec/containers/0/resources, value: { requests: { cpu: 50m, memory: 160Mi }, limits: { cpu: 300m, memory: 768Mi } } }
+      - { op: replace, path: /spec/template/spec/volumes, value: [{ name: logs, persistentVolumeClaim: { claimName: logs } }] }
+  - target: { kind: Deployment, name: watch }
+    patch: |-
+      - { op: add, path: /spec/template/spec/containers/0/envFrom/-, value: { secretRef: { name: bedrock, optional: true } } }
+      - { op: replace, path: /spec/template/spec/containers/0/resources, value: { requests: { cpu: 20m, memory: 96Mi }, limits: { cpu: 100m, memory: 256Mi } } }
+      - { op: replace, path: /spec/template/spec/volumes, value: [{ name: logs, persistentVolumeClaim: { claimName: logs } }] }
+
+  # ---------- 운영: 관리 주소에서만 (ingress.yaml), 백업 목록은 R2 라서 비어 있음 ----------
+  - target: { kind: Deployment, name: ops }
+    patch: |-
+      - { op: add, path: /spec/template/spec/containers/0/env/-, value: { name: LLM_PROVIDER, value: bedrock } }
+      - { op: replace, path: /spec/template/spec/containers/0/resources, value: { requests: { cpu: 10m, memory: 64Mi }, limits: { cpu: 50m, memory: 128Mi } } }
+      - op: replace
+        path: /spec/template/spec/volumes
+        value:
+          - { name: scores, persistentVolumeClaim: { claimName: scores } }
+          - { name: disk, persistentVolumeClaim: { claimName: logs } }
+          - { name: backups, emptyDir: {} }
+  - target: { kind: Deployment, name: web }
+    patch: |-
+      - { op: replace, path: /spec/template/spec/containers/0/resources, value: { requests: { cpu: 10m, memory: 16Mi }, limits: { cpu: 50m, memory: 64Mi } } }
+  - target: { kind: StatefulSet, name: db }
+    patch: |-
+      - { op: replace, path: /spec/template/spec/containers/0/resources, value: { requests: { cpu: 50m, memory: 192Mi }, limits: { cpu: 150m, memory: 512Mi } } }
+      - { op: add, path: /spec/volumeClaimTemplates/0/spec/storageClassName, value: local-path }

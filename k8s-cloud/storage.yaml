@@ -1,0 +1,27 @@
+# hostPath(PC 폴더) 대신 서버 디스크의 볼륨 (local-path, 노드 하나라 여러 파드가 같이 붙일 수 있다)
+#   logs, ground-truth: 시뮬레이터가 쓴다. analysis·watch는 logs만 읽기 전용으로 (정답지는 못 본다)
+#   scores: 자동 채점 결과 (auto-eval, 서버에서는 멈춰 둠)
+# state(HMI 설정)는 일부러 볼륨이 아니라 emptyDir: 방문자가 바꾼 설정이 매일 새벽 다시 시작하면 표준으로 돌아온다.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: logs, namespace: automachine }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: { requests: { storage: 20Gi } }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: ground-truth, namespace: automachine }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: { requests: { storage: 2Gi } }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: scores, namespace: automachine }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: { requests: { storage: 100Mi } }

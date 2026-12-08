@@ -11,7 +11,7 @@ export function SimBar({ state, connected, run }) {
       <span className="simbar-label">SIM</span>
       <span className={`conn ${connected ? "on" : "off"}`} title={connected ? tr("서버 연결됨") : tr("서버 연결 끊김")} />
       <div className="segmented" role="group" aria-label={tr("시뮬레이션 배속")}>
-        {SPEEDS.map((s) => (
+        {SPEEDS.filter((s) => s <= (sim.max_speed ?? Infinity)).map((s) => (
           <button key={s} className={sim.speed === s ? "active" : ""} onClick={() => run(() => api.setSim({ speed: s }))}>
             ×{s}
           </button>

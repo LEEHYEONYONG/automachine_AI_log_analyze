@@ -7,11 +7,9 @@ import re
 import statistics
 from datetime import timedelta
 
-import httpx
 from sqlalchemy import text
 
-from . import diagnosis, manual
-from .config import LLM_MODEL, OLLAMA_URL
+from . import diagnosis, llm, manual
 from .classify import NO_FAULT, UNKNOWN
 
 GROUP = timedelta(minutes=60)       # 같은 사건으로 묶는 간격 (eval/README.md의 60분과 같음)
@@ -20,6 +18,7 @@ WORK_LOOK = timedelta(minutes=60)   # 사건 전후로 살필 작업 기록 범�
 MAX_STEPS = 6                       # 함수를 부르는 왕복 횟수 상한. 넘으면 모은 근거로 바로 답을 쓴다
 LLM_TIMEOUT = 180
 NUM_CTX = 8192                      # 기본 4096은 함수 설명과 결과를 담기에 부족하다
+LLM_MODEL = llm.model_name()        # Ollama 모델 또는 Bedrock 모델 ID. 실험(llm_compare)이 바꿔 끼운다
 
 FAULT_NAMES = {
     "nozzle_clog": "노즐 막힘",
@@ -267,12 +266,9 @@ class Tools:
         return output
 
 
-def _chat(messages, **extra):
-    res = httpx.post(f"{OLLAMA_URL}/api/chat", timeout=LLM_TIMEOUT, json={
-        "model": LLM_MODEL, "messages": messages, "stream": False,
-        "options": {"temperature": 0, "num_ctx": NUM_CTX}, **extra})
-    res.raise_for_status()
-    return res.json()["message"]
+def _chat(messages, tools=None, format=None):
+    """LLM 한 번 부르기. Ollama 또는 Bedrock (app/llm.py, LLM_PROVIDER). 답은 Ollama 모양 메시지."""
+    return llm.chat(messages, tools=tools, format=format, timeout=LLM_TIMEOUT, num_ctx=NUM_CTX, model=LLM_MODEL)
 
 
 def _briefing(incident):
